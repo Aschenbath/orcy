@@ -1,5 +1,4 @@
 import { v4 as uuid } from "uuid";
-import { sql } from "drizzle-orm";
 import { getDb } from "../db/index.js";
 import * as habitatRepo from "../repositories/habitat.js";
 import * as wikiCoverageRepo from "../repositories/wikiCoverage.js";
@@ -21,16 +20,15 @@ const DEFAULT_CHUNK_DAYS = 7;
 /** Stable name used to identify the wiki cadence schedule for a habitat. */
 const CADENCE_SCHEDULE_NAME_PREFIX = "wiki-cadence:";
 
-/** Returns the per-habitat cadence watermark (`MAX(coverage_to)`) or `null` when no markers exist; no side effects. */
+/** Returns the latest coverage end in UTC, or `null` when the habitat has no coverage. */
 export function getWatermark(habitatId: string): string | null {
   return wikiCoverageRepo.getWatermark(habitatId);
 }
 
 /**
  * Returns the coverage gap for a habitat: `{ from, to }` for the next chunk to author. `from` is
- * the watermark when one exists; otherwise the earliest `recorded_at` across the four primitive
- * tables in the habitat. `to` is `now`. If `from >= to` (no gap), the returned `from` is `to`
- * so the caller can short-circuit.
+ * the UTC watermark when one exists; otherwise the earliest primitive in the habitat.
+ * `to` is now. With neither markers nor primitives, both bounds are now.
  */
 export function getCoverageGap(habitatId: string): { from: string; to: string } {
   const now = new Date().toISOString();
@@ -38,7 +36,7 @@ export function getCoverageGap(habitatId: string): { from: string; to: string } 
   if (watermark) {
     return { from: watermark, to: now };
   }
-  const earliest = earliestPrimitiveTimestamp(habitatId);
+  const earliest = wikiCoverageRepo.earliestPrimitiveTimestamp(habitatId);
   return { from: earliest ?? now, to: now };
 }
 
@@ -268,25 +266,6 @@ export function getCadenceSchedule(habitatId: string): ScheduledTask | null {
   const scheduleId = habitat.wikiSettings?.scheduledTaskId;
   if (!scheduleId) return null;
   return scheduledTaskRepo.getScheduledTaskById(scheduleId);
-}
-
-/** Lower bound for the cadence gap when no watermark exists. Queries the earliest `recorded_at` /
- * `created_at` / `updated_at` across the four primitive tables in the habitat. Returns `null`
- * when no primitives exist (the caller can then treat the gap as empty). */
-function earliestPrimitiveTimestamp(habitatId: string): string | null {
-  const db = getDb();
-  const result = db.get<{ ts: string | null }>(sql`
-    SELECT MIN(ts) AS ts FROM (
-      SELECT MIN(created_at) AS ts FROM wiki_pages WHERE habitat_id = ${habitatId}
-      UNION ALL
-      SELECT MIN(created_at) AS ts FROM pulses WHERE habitat_id = ${habitatId}
-      UNION ALL
-      SELECT MIN(updated_at) AS ts FROM habitat_skill_signals WHERE habitat_id = ${habitatId}
-      UNION ALL
-      SELECT MIN(created_at) AS ts FROM project_insights WHERE habitat_id = ${habitatId}
-    )
-  `);
-  return result?.ts ?? null;
 }
 
 /** Returns the default chunk size in days used by {@link triggerBootstrap}. */
