@@ -21,6 +21,7 @@ import {
   wikiPageLinks,
   wikiCoverageMarkers,
   pulses,
+  projectInsights,
 } from "../db/schema/index.js";
 import {
   reserveScheduledOccurrence,
@@ -72,6 +73,22 @@ afterEach(() => {
 });
 
 describe("wikiSchedulerService.getWatermark", () => {
+  it.each([
+    ["an earlier positive offset", "2026-01-01T05:30:00+05:30", "2026-01-01T02:00:00.000Z"],
+    ["a later negative offset", "2026-01-01T01:00:00Z", "2025-12-31T21:00:00-05:00"],
+    ["UTC with and without milliseconds", "2026-01-01T01:59:59Z", "2026-01-01T01:59:59.001Z"],
+    ["canonical UTC", "2026-01-01T00:00:00.000Z", "2026-01-01T02:00:00.000Z"],
+  ])("resumes from the latest instant with %s", (_, earlier, later) => {
+    const { habitat } = setupHabitat();
+    for (const to of [later, earlier]) {
+      scheduler.postNoUpdateNeeded(habitat.id, { from: "2025-12-31T00:00:00Z", to }, "human-1");
+    }
+
+    const expected = new Date(later).toISOString();
+    expect(scheduler.getWatermark(habitat.id)).toBe(expected);
+    expect(scheduler.getCoverageGap(habitat.id).from).toBe(expected);
+  });
+
   it("advances the watermark when a no_update_needed marker is posted", () => {
     const { habitat } = setupHabitat();
     const before = scheduler.getWatermark(habitat.id);
@@ -89,6 +106,38 @@ describe("wikiSchedulerService.getWatermark", () => {
 });
 
 describe("wikiSchedulerService.getCoverageGap", () => {
+  it.each([
+    ["the earliest insight across tables", "2026-01-01T09:00:00Z", "2026-01-01T08:00:00.000Z"],
+    ["the earliest pulse within a table", "2026-01-01T12:30:00+05:30", "2026-01-01T07:00:00.000Z"],
+    ["a legacy UTC pulse", "2026-01-01 06:00:00", "2026-01-01T06:00:00.000Z"],
+  ])("starts the uncovered window at %s", (_, pulseAt, expected) => {
+    const { habitat } = setupHabitat();
+    const db = getDb();
+    const pulse = {
+      habitatId: habitat.id,
+      scope: "habitat",
+      fromType: "human",
+      fromId: "human-1",
+      signalType: "context",
+      subject: "Signal",
+    } as const;
+    db.insert(pulses).values([
+      { ...pulse, id: "p1", createdAt: "2026-01-01 10:00:00" },
+      { ...pulse, id: "p2", createdAt: pulseAt },
+    ]).run();
+    db.insert(projectInsights).values({
+      id: "i1",
+      habitatId: habitat.id,
+      signalType: "context",
+      subject: "Insight",
+      promotedBy: "human-1",
+      promotedAt: "2026-01-01T08:00:00.000Z",
+      createdAt: "2026-01-01T08:00:00.000Z",
+    }).run();
+
+    expect(scheduler.getCoverageGap(habitat.id).from).toBe(expected);
+  });
+
   it("returns the watermark-to-now span when a watermark exists", () => {
     const { habitat } = setupHabitat();
     scheduler.postNoUpdateNeeded(
