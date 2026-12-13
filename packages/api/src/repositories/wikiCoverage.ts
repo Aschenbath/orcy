@@ -1,5 +1,6 @@
 import { getDb } from "../db/index.js";
-import { wikiCoverageMarkers } from "../db/schema/index.js";
+import { habitatSkillSignals, projectInsights, pulses, wikiCoverageMarkers, wikiPages } from "../db/schema/index.js";
+import { normalizedTimestampSql } from "./events/stats-helpers.js";
 import { and, eq, sql } from "drizzle-orm";
 import { v4 as uuid } from "uuid";
 import type { WikiCoverageMarker, WikiCoverageMarkerType } from "@orcy/shared";
@@ -69,13 +70,36 @@ export function create(input: CreateWikiCoverageMarkerInput): WikiCoverageMarker
   return rowToMarker(fetched);
 }
 
-/** Returns the per-habitat cadence watermark (`MAX(coverage_to)`) or `null` when no markers exist; no side effects. */
+/** Returns the latest coverage end in UTC, or `null` when the habitat has no coverage. */
 export function getWatermark(habitatId: string): string | null {
   const db = getDb();
   const row = db.get<{ max: string | null }>(
-    sql`SELECT MAX(coverage_to) AS max FROM wiki_coverage_markers WHERE habitat_id = ${habitatId}`,
+    sql`SELECT MAX(${normalizedTimestampSql(wikiCoverageMarkers.coverageTo)}) AS max
+        FROM wiki_coverage_markers WHERE habitat_id = ${habitatId}`,
   );
   return row?.max ?? null;
+}
+
+/** Earliest primitive in UTC. Normalize before each MIN: a text minimum can already
+ * discard the earliest row within one table when UTC defaults and ISO offsets mix. */
+export function earliestPrimitiveTimestamp(habitatId: string): string | null {
+  const db = getDb();
+  const result = db.get<{ ts: string | null }>(sql`
+    SELECT MIN(ts) AS ts FROM (
+      SELECT MIN(${normalizedTimestampSql(wikiPages.createdAt)}) AS ts
+      FROM wiki_pages WHERE habitat_id = ${habitatId}
+      UNION ALL
+      SELECT MIN(${normalizedTimestampSql(pulses.createdAt)}) AS ts
+      FROM pulses WHERE habitat_id = ${habitatId}
+      UNION ALL
+      SELECT MIN(${normalizedTimestampSql(habitatSkillSignals.updatedAt)}) AS ts
+      FROM habitat_skill_signals WHERE habitat_id = ${habitatId}
+      UNION ALL
+      SELECT MIN(${normalizedTimestampSql(projectInsights.createdAt)}) AS ts
+      FROM project_insights WHERE habitat_id = ${habitatId}
+    )
+  `);
+  return result?.ts ?? null;
 }
 
 /** Returns all page-type coverage markers attached to a page; no side effects. */
